@@ -1,32 +1,16 @@
-﻿using LibraryManagement.Admin;
+using LibraryManagement.Admin;
+using LibraryManagement.Common;
 using LibraryManagement.Librarian;
 using LibraryManagement.Student;
 using System;
-using System.Collections.Generic;
-using System.ComponentModel;
-using System.Data;
 using System.Data.SqlClient;
-using System.Drawing;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace LibraryManagement
 {
     public partial class Login : Form
     {
-
-        
-
-
-        SqlConnection con = new SqlConnection(
-            @"Data Source=LAPTOP-EQS4RFSM\SQLEXPRESS;
-              Initial Catalog=Library_Management_System;
-              Integrated Security=True;
-              TrustServerCertificate=True");
-
-
+        private bool _isLoggingOut;
 
         public Login()
         {
@@ -35,115 +19,158 @@ namespace LibraryManagement
 
         private void Login_Load(object sender, EventArgs e)
         {
-            passtxtbox.PasswordChar = '*';
-
+            passtxtbox.UseSystemPasswordChar = true;
+            lblStatus.Text = string.Empty;
         }
-        private void panel1_Paint(object sender, PaintEventArgs e)
-        {
 
+        private void chkShowPass_CheckedChanged(object sender, EventArgs e)
+        {
+            passtxtbox.UseSystemPasswordChar = !chkShowPass.Checked;
         }
 
         private void btnlogin_Click(object sender, EventArgs e)
         {
-            if (string.IsNullOrWhiteSpace(emailtxtbox.Text))
+            lblStatus.ForeColor = UiTheme.Danger;
+            lblStatus.Text = string.Empty;
+
+            string email = emailtxtbox.Text.Trim();
+            string password = passtxtbox.Text;
+
+            if (string.IsNullOrWhiteSpace(email))
             {
-                MessageBox.Show("Email is required");
+                lblStatus.Text = "Please enter your email address.";
                 emailtxtbox.Focus();
                 return;
             }
 
-            if (string.IsNullOrWhiteSpace(passtxtbox.Text))
+            if (string.IsNullOrWhiteSpace(password))
             {
-                MessageBox.Show("Password is required");
+                lblStatus.Text = "Please enter your password.";
                 passtxtbox.Focus();
                 return;
             }
 
+            btnlogin.Enabled = false;
+            btnlogin.Text = "Signing in...";
+
             try
             {
-                SqlCommand cmd = new SqlCommand(
-                    @"SELECT Role 
-              FROM dbo.Persons 
-              WHERE Email=@Email 
-              AND Password=@Password 
-              AND Status=1", con);
-
-                cmd.Parameters.AddWithValue("@Email", emailtxtbox.Text.Trim());
-                cmd.Parameters.AddWithValue("@Password", passtxtbox.Text.Trim());
-
-                con.Open();
-                SqlDataReader dr = cmd.ExecuteReader();
-
-                if (dr.Read())
+                using (SqlConnection con = DatabaseHelper.CreateConnection())
+                using (SqlCommand cmd = new SqlCommand(
+                    @"SELECT PersonId, FullName, Email, PasswordHash, Role
+                      FROM dbo.Persons
+                      WHERE Email = @Email AND Status = 1", con))
                 {
-                    string role = dr["Role"].ToString();
+                    cmd.Parameters.AddWithValue("@Email", email);
+                    con.Open();
 
-                    Form dashboard = null;
-
-                    if (role == "Admin")
-                        dashboard = new AdminDashboard();
-                    else if (role == "Student")
-                        dashboard = new StudentDashboard();
-                    else if (role == "Librarian")
-                        dashboard = new LibrarianDashboard();
-                    else
+                    using (SqlDataReader dr = cmd.ExecuteReader())
                     {
-                        MessageBox.Show("Invalid user role");
-                        return;
+                        if (dr.Read())
+                        {
+                            string storedHash = dr["PasswordHash"].ToString();
+                            if (!DatabaseHelper.VerifyPassword(password, storedHash))
+                            {
+                                lblStatus.Text = "Invalid email or password.";
+                                passtxtbox.Clear();
+                                passtxtbox.Focus();
+                                return;
+                            }
+
+                            int personId = Convert.ToInt32(dr["PersonId"]);
+                            string fullName = dr["FullName"].ToString();
+                            string userEmail = dr["Email"].ToString();
+                            string role = dr["Role"].ToString();
+
+                            UserSession.Set(personId, fullName, userEmail, role);
+
+                            Form dashboard = CreateDashboardForRole(role);
+                            if (dashboard == null)
+                            {
+                                UserSession.Clear();
+                                lblStatus.Text = "Unknown user role: " + role;
+                                return;
+                            }
+
+                            _isLoggingOut = false;
+                            dashboard.Tag = this;
+                            dashboard.FormClosed += Dashboard_FormClosed;
+                            this.Hide();
+                            dashboard.Show();
+                        }
+                        else
+                        {
+                            lblStatus.Text = "Invalid email or password.";
+                            passtxtbox.Focus();
+                        }
                     }
-
-                    // 🔑 CRITICAL PART
-                    this.Hide();       // hide login
-                    dashboard.Show();  // open dashboard non-modally
-
-                }
-                else
-                {
-                    MessageBox.Show("Invalid email or password",
-                        "Login Failed",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Error);
                 }
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Database error: " + ex.Message);
+                MessageBox.Show(
+                    "Database error: " + ex.Message,
+                    "Connection Error",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
             }
             finally
             {
-                con.Close();
+                btnlogin.Enabled = true;
+                btnlogin.Text = "Sign In";
             }
         }
 
-
-        private void picboxlogin_Click(object sender, EventArgs e)
+        private Form CreateDashboardForRole(string role)
         {
-
+            if (role == "Admin")
+                return new AdminDashboard();
+            if (role == "Librarian")
+                return new LibrarianDashboard();
+            if (role == "Student")
+                return new StudentDashboard();
+            return null;
         }
 
-        private void lbllogintitle_Click(object sender, EventArgs e)
+        public void ReturnToLogin()
         {
-
+            _isLoggingOut = true;
+            UserSession.Clear();
+            passtxtbox.Clear();
+            lblStatus.Text = string.Empty;
+            this.Show();
+            emailtxtbox.Focus();
         }
 
-        private void lblemail_Click(object sender, EventArgs e)
+        private void Dashboard_FormClosed(object sender, FormClosedEventArgs e)
         {
-
+            if (!_isLoggingOut)
+            {
+                this.Close();
+            }
         }
 
-        private void lblpass_Click(object sender, EventArgs e)
+        private void lnkRegister_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e)
         {
-
+            using (RegisterForm form = new RegisterForm())
+            {
+                if (form.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(form.RegisteredEmail))
+                {
+                    emailtxtbox.Text = form.RegisteredEmail;
+                    passtxtbox.Clear();
+                    lblStatus.ForeColor = UiTheme.Success;
+                    lblStatus.Text = "Account created. Sign in with your password.";
+                    passtxtbox.Focus();
+                }
+            }
         }
 
-        private void emailtxtbox_TextChanged(object sender, EventArgs e)
-        {
-
-        }
-
-        private void passtxtbox_TextChanged(object sender, EventArgs e)
-        {
-
-        }
+        private void panel1_Paint(object sender, PaintEventArgs e) { }
+        private void picboxlogin_Click(object sender, EventArgs e) { }
+        private void lbllogintitle_Click(object sender, EventArgs e) { }
+        private void lblemail_Click(object sender, EventArgs e) { }
+        private void lblpass_Click(object sender, EventArgs e) { }
+        private void emailtxtbox_TextChanged(object sender, EventArgs e) { }
+        private void passtxtbox_TextChanged(object sender, EventArgs e) { }
     }
 }
